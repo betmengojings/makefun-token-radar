@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Token Launch Radar</h1>
+        <p class="tagline">Protocols that record no token yet, ranked by what a launch would be worth if their record stayed as it is.</p>
+      </div>
+    </div>
+    <dl class="headline-stats" id="headline-stats">
+      <div><dt>Board rows</dt><dd id="stat-rows">–</dd></div>
+      <div><dt>Watchlist covered</dt><dd id="stat-watchlist">–</dd></div>
+      <div><dt>Board TVL</dt><dd id="stat-tvl">–</dd></div>
+      <div><dt>Implied value</dt><dd id="stat-implied">–</dd></div>
+      <div><dt>Snapshot date</dt><dd id="stat-asof">–</dd></div>
+    </dl>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="controls" aria-label="Board controls">
+    <label class="control grow">
+      <span>Search by name or slug</span>
+      <input id="search" type="search" placeholder="e.g. armitage, lending, ethereum" autocomplete="off">
+    </label>
+    <label class="control">
+      <span>Category</span>
+      <select id="category-filter"><option value="">All categories</option></select>
+    </label>
+    <label class="control">
+      <span>Chain</span>
+      <select id="chain-filter"><option value="">All chains</option></select>
+    </label>
+    <label class="control">
+      <span>Sort the board</span>
+      <select id="sort">
+        <option value="rank">Rank (implied value)</option>
+        <option value="tvl">TVL, high to low</option>
+        <option value="change">7d change, high to low</option>
+        <option value="age">Age, oldest first</option>
+        <option value="name">Name, A to Z</option>
+      </select>
+    </label>
+    <label class="control check">
+      <input id="watchlist-only" type="checkbox">
+      <span>Watchlist only</span>
+    </label>
+    <p class="result-count" id="result-count" role="status"></p>
+  </section>
+
+  <section class="board-wrap" aria-label="Ranked board">
+    <table class="board" id="board">
+      <thead>
+        <tr>
+          <th class="num">Rank</th>
+          <th>Protocol</th>
+          <th>Category</th>
+          <th class="num">TVL</th>
+          <th class="num">7d</th>
+          <th class="num">Age</th>
+          <th class="num">Implied value</th>
+          <th>Farm plan</th>
+        </tr>
+      </thead>
+      <tbody id="board-body"></tbody>
+    </table>
+    <p class="empty" id="empty-state" hidden>No protocol on the board matches those filters. Loosen the search or clear a filter to see the board again.</p>
+  </section>
+
+  <section class="detail" id="detail" aria-label="Protocol detail" hidden>
+    <button class="detail-close" id="detail-close" type="button">Close detail</button>
+    <h2 id="detail-name"></h2>
+    <p class="detail-sub" id="detail-sub"></p>
+    <dl class="detail-stats" id="detail-stats"></dl>
+    <h3>How to farm it</h3>
+    <ol class="farm-steps" id="detail-steps"></ol>
+    <p class="detail-note">Implied value is this radar's own claim from the snapshot's figures — TVL, seven-day momentum, age and category — never a prediction that a token will be issued or what it would trade at.</p>
+  </section>
+
+  <footer class="colophon">
+    <p>Built from one sealed DefiLlama snapshot: the board covers every protocol on the snapshot's watchlist and adds the strongest further protocols that record no token. A record carrying no token is what the snapshot says; it is not proof a protocol has none.</p>
+    <p id="model-line"></p>
+  </footer>
+</main>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
