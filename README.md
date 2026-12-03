@@ -33,7 +33,7 @@ Outputs:
 - `dossier.json` — the judge's dossier, written by `buildDossier` from
   `vendor/makefun-board.ts` over the copied dashboard and screenshots.
 
-## How the board is built (lib/model.ts, model `launchlight-2`)
+## How the board is built (lib/model.ts, model `launchlight-3`)
 
 Eligibility comes first, restating the snapshot's own watchlist rule: a
 candidate records no token (no CoinGecko id, no symbol) and is not a
@@ -44,15 +44,33 @@ keeps WBTC and the big exchanges off a launch radar.
 Implied value is then a product of snapshot figures only — no protocol
 name is special-cased anywhere:
 
-    implied = TVL x category multiple x momentum x maturity x scale
+    implied = TVL x calibrated multiple x momentum x maturity x scale x breadth
 
-- the category multiple (0.18–0.42) reflects how much of its TVL a launch
-  in that family has historically been able to claim;
+- the multiple is **calibrated from the snapshot itself on every run**,
+  not hand-picked: the snapshot's tokenized protocols (128 of them carry
+  both a market cap and a TVL) give a market-wide median market-cap/TVL
+  of about 0.21. Each observed ratio is winsorized into [0.02, 2.0] so
+  one wild token cannot move a median; each category family's median is
+  shrunk toward the market median with a pseudo-count of six, and an
+  exact category with at least five tokenized peers blends its own
+  shrunk median with its family's figure. The result is clamped into
+  [0.05, 0.60]. A log-log regression of market cap on TVL over the same
+  peers fits weakly (slope near 0.5, most variance unexplained), so size
+  is not priced twice — it enters only through the scale dampener;
 - momentum maps the seven-day TVL change (−40%…+80%, clamped) to a factor
   of about 0.82–1.36, neutral when unreported;
 - maturity rises from 0.72 to 1.0 over three years of being tracked with
   no token, the radar's proxy for a launch that is due;
-- scale trims the naive multiple logarithmically above $1B of TVL.
+- scale trims the naive multiple logarithmically above $1B of TVL;
+- breadth adds two per cent per doubling of the protocol's chain count,
+  capped at +12%, for the wider surface a multi-chain launch can farm.
+
+Each row also carries **launch odds**: among dated, non-exchange
+protocols in the snapshot, the share that already have a token rises
+from about 27% in the youngest age cohort to about 85% in the oldest.
+That cohort rate is reported beside the row (and in its farm plan) as
+the record's own measure of how overdue a launch of that age is; it
+never moves the implied value itself.
 
 Farm plans are generated per protocol from its own record — first chain,
 category family, TVL-sized capital, age-sized patience — five steps each,

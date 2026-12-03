@@ -23,6 +23,7 @@ import { buildDossier } from './vendor/makefun-board.ts';
 import {
   buildBoard,
   dashboardPayload,
+  MODEL_ID,
   parseSnapshot,
   validateBoard,
 } from './lib/model.ts';
@@ -75,7 +76,7 @@ function readSnapshotFile(inputFile: string) {
 // which frozen record the ranking claims to describe.
 function boardFileBytes(board: ReturnType<typeof buildBoard>, snapshot: ReturnType<typeof parseSnapshot>): string {
   const body = {
-    model: 'launchlight-2',
+    model: MODEL_ID,
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
