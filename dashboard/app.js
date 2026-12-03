@@ -236,7 +236,8 @@
     els.detailStats.appendChild(statItem('TVL', fullMoney(row.tvl_usd)));
     els.detailStats.appendChild(statItem('7d TVL change', changeText(row.change_7d)));
     els.detailStats.appendChild(statItem('Tracked for', row.age_days === null ? 'not recorded' : row.age_days + ' days'));
-    els.detailStats.appendChild(statItem('Value multiple', row.multiple.toFixed(2) + ' x TVL, adjusted'));
+    els.detailStats.appendChild(statItem('Value multiple', row.multiple.toFixed(2) + ' x TVL, calibrated from tokenized peers'));
+    els.detailStats.appendChild(statItem('Launch odds (age cohort)', row.launch_odds === null || row.launch_odds === undefined ? 'not recorded' : Math.round(row.launch_odds * 100) + '% of similar-age protocols already have a token'));
     els.detailStats.appendChild(statItem('Token record', 'records no token in the snapshot'));
     els.detailSteps.textContent = '';
     row.farm_steps.forEach(function (step) {
