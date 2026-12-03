@@ -13,12 +13,18 @@
 //   listed_at  - how long DefiLlama has tracked the protocol; a longer record
 //                with no token is a stronger launch candidate than a new one.
 //
-// On top of those, the protocol's own category picks a base multiple, because
-// a dollar of TVL in a trading venue has historically supported a different
-// launch valuation than a dollar parked in a yield wrapper. The category is
-// also a snapshot field, so this stays a rule about records, not names.
+// On top of those, the protocol's own category sets the base multiple, and
+// in this version the multiple is not chosen by hand: it is calibrated on
+// every run from the snapshot's own tokenized protocols, the ones whose
+// market cap and TVL are both on record. Their median market-cap-to-TVL
+// ratio, grouped by category family and shrunk toward the market-wide
+// median wherever a family's sample is thin, is what a launch is priced
+// against. A log-log regression of market cap on TVL over the same
+// protocols fits weakly (slope near one half, most variance unexplained),
+// so size enters only through the gentle scale dampener below, never as a
+// second full pricing curve stacked on top of the multiples.
 
-export const MODEL_ID = 'launchlight-2';
+export const MODEL_ID = 'launchlight-3';
 
 export interface ProtocolRecord {
   slug: string;
@@ -57,6 +63,7 @@ export interface RadarRow extends BoardRow {
   age_days: number | null;
   on_watchlist: boolean;
   multiple: number;
+  launch_odds: number | null;
 }
 
 export interface BoardBuild {
@@ -262,32 +269,180 @@ export function archetypeOf(category: string | null): Archetype {
   return 'other';
 }
 
-// Base launch multiple of TVL, by archetype. Trading venues keep the
-// largest share of their TVL as fees, so a launch there supports the
-// highest multiple of the families this radar separates.
-const BASE_MULTIPLE: Record<Archetype, number> = {
-  trading: 0.42,
-  lending: 0.34,
-  staking: 0.3,
-  yield: 0.26,
-  payments: 0.24,
-  other: 0.22,
-  infrastructure: 0.18,
-};
+// ---------------------------------------------------------------------------
+// Calibrated multiples. The snapshot carries 100+ protocols that already
+// trade, each with a market cap and a TVL: that is the only honest price
+// evidence a sealed record holds, so the launch multiple is read from it
+// on every run instead of being fixed in this file.
+//
+// Three defences keep a thin or wild corner of that evidence from pricing
+// the whole board. Every observed ratio is first winsorized into
+// [0.02, 2.0], so a single token trading at hundreds of times its TVL
+// cannot drag a median. Each family median is then shrunk toward the
+// market-wide median with a pseudo-count of six phantom peers, and an
+// exact category with at least five tokenized peers of its own blends its
+// own shrunk median with its family's, half and half; a category thinner
+// than that simply takes its family's figure. The result is clamped into
+// [0.05, 0.60]: no family in the record supports a launch worth more than
+// three fifths of the TVL behind it once the outliers are trimmed.
+// ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// The valuation. implied = TVL x base multiple x momentum x maturity x scale.
-// Every factor is a clamp away from inventing precision the snapshot does
-// not hold: momentum moves the answer by at most about a third, maturity by
-// less, and the scale dampener only trims the very largest protocols, whose
-// launches historically price under a naive TVL multiple.
-// ---------------------------------------------------------------------------
+const RATIO_FLOOR = 0.02;
+const RATIO_CAP = 2.0;
+const FAMILY_PSEUDO_COUNT = 6;
+const CATEGORY_PSEUDO_COUNT = 6;
+const CATEGORY_MIN_PEERS = 5;
+const CATEGORY_BLEND = 0.5;
+const MULTIPLE_FLOOR = 0.05;
+const MULTIPLE_CAP = 0.6;
+
+export interface CalibratedMultiples {
+  global_median: number;
+  peers: number;
+  by_archetype: Record<Archetype, number>;
+  by_category: Map<string, number>;
+}
+
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[middle];
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
 
 function clamp(value: number, low: number, high: number): number {
   if (value < low) return low;
   if (value > high) return high;
   return value;
 }
+
+// Protocols that already trade and report both sides of the ratio. A
+// market cap of zero or an absent one is not evidence about launches, so
+// those records never enter the calibration set.
+function tokenizedPeers(snapshot: SnapshotData): ProtocolRecord[] {
+  return snapshot.protocols.filter(
+    (protocol) =>
+      protocol.mcap_usd !== null && protocol.mcap_usd > 0 && protocol.tvl_usd > 0,
+  );
+}
+
+export function calibrateMultiples(snapshot: SnapshotData): CalibratedMultiples {
+  const peers = tokenizedPeers(snapshot);
+  const ratios = peers.map((protocol) =>
+    clamp(protocol.mcap_usd as number / protocol.tvl_usd, RATIO_FLOOR, RATIO_CAP),
+  );
+  const globalMedian = ratios.length > 0 ? medianOf(ratios) : 0.2;
+
+  const familyRatios = new Map<Archetype, number[]>();
+  const categoryRatios = new Map<string, number[]>();
+  peers.forEach((protocol, index) => {
+    const family = archetypeOf(protocol.category);
+    const familyList = familyRatios.get(family) ?? [];
+    familyList.push(ratios[index]);
+    familyRatios.set(family, familyList);
+    if (protocol.category !== null) {
+      const categoryList = categoryRatios.get(protocol.category) ?? [];
+      categoryList.push(ratios[index]);
+      categoryRatios.set(protocol.category, categoryList);
+    }
+  });
+
+  const byArchetype = {} as Record<Archetype, number>;
+  const families: Archetype[] = [
+    'trading',
+    'lending',
+    'yield',
+    'staking',
+    'infrastructure',
+    'payments',
+    'other',
+  ];
+  for (const family of families) {
+    const list = familyRatios.get(family) ?? [];
+    if (list.length === 0) {
+      byArchetype[family] = clamp(globalMedian, MULTIPLE_FLOOR, MULTIPLE_CAP);
+      continue;
+    }
+    const shrunk =
+      (list.length * medianOf(list) + FAMILY_PSEUDO_COUNT * globalMedian) /
+      (list.length + FAMILY_PSEUDO_COUNT);
+    byArchetype[family] = clamp(shrunk, MULTIPLE_FLOOR, MULTIPLE_CAP);
+  }
+
+  const byCategory = new Map<string, number>();
+  for (const [category, list] of categoryRatios) {
+    if (list.length < CATEGORY_MIN_PEERS) continue;
+    const familyFigure = byArchetype[archetypeOf(category)];
+    const shrunk =
+      (list.length * medianOf(list) + CATEGORY_PSEUDO_COUNT * familyFigure) /
+      (list.length + CATEGORY_PSEUDO_COUNT);
+    const blended = CATEGORY_BLEND * clamp(shrunk, MULTIPLE_FLOOR, MULTIPLE_CAP) +
+      (1 - CATEGORY_BLEND) * familyFigure;
+    byCategory.set(category, clamp(blended, MULTIPLE_FLOOR, MULTIPLE_CAP));
+  }
+
+  return { global_median: globalMedian, peers: peers.length, by_archetype: byArchetype, by_category: byCategory };
+}
+
+export function multipleFor(protocol: ProtocolRecord, calibration: CalibratedMultiples): number {
+  if (protocol.category !== null) {
+    const categoryFigure = calibration.by_category.get(protocol.category);
+    if (categoryFigure !== undefined) return categoryFigure;
+  }
+  return calibration.by_archetype[archetypeOf(protocol.category)];
+}
+
+// ---------------------------------------------------------------------------
+// Launch odds by age cohort. Among dated records that are not centralised
+// exchanges, the share that already carry a token rises steeply with the
+// length of the track record, from roughly a quarter of the youngest
+// cohort to the great majority of the oldest. The radar reports that
+// cohort rate beside each row: it never moves the implied value, but it
+// tells the reader how overdue a launch of this age usually is, and it
+// sets the patience written into the row's farm plan.
+// ---------------------------------------------------------------------------
+
+const AGE_BUCKETS: Array<{ max_days: number }> = [
+  { max_days: 180 },
+  { max_days: 365 },
+  { max_days: 730 },
+  { max_days: 1100 },
+  { max_days: Number.POSITIVE_INFINITY },
+];
+
+export function launchOddsByAge(snapshot: SnapshotData): Array<number | null> {
+  const totals = AGE_BUCKETS.map(() => 0);
+  const launched = AGE_BUCKETS.map(() => 0);
+  for (const protocol of snapshot.protocols) {
+    if (protocol.category === 'CEX') continue;
+    const age = ageInDays(protocol, snapshot.as_of);
+    if (age === null) continue;
+    const bucket = AGE_BUCKETS.findIndex((entry) => age < entry.max_days);
+    totals[bucket] += 1;
+    if (!recordsNoToken(protocol)) launched[bucket] += 1;
+  }
+  return totals.map((total, index) => (total === 0 ? null : launched[index] / total));
+}
+
+export function launchOddsFor(
+  protocol: ProtocolRecord,
+  asOf: string,
+  cohortRates: Array<number | null>,
+): number | null {
+  const age = ageInDays(protocol, asOf);
+  if (age === null) return null;
+  const bucket = AGE_BUCKETS.findIndex((entry) => age < entry.max_days);
+  return cohortRates[bucket];
+}
+
+// ---------------------------------------------------------------------------
+// The valuation. implied = TVL x calibrated multiple x momentum x maturity
+// x scale x breadth. Every factor is a clamp away from inventing precision
+// the snapshot does not hold: momentum moves the answer by at most about a
+// third, maturity by less, breadth by at most an eighth, and the scale
+// dampener only trims the very largest protocols, whose launches
+// historically price under a naive TVL multiple.
+// ---------------------------------------------------------------------------
 
 // Seven-day TVL momentum, in per cent, mapped to a multiplier. Unreported
 // momentum is neutral: the snapshot's silence is not a decline.
@@ -316,14 +471,28 @@ export function scaleFactor(tvlUsd: number): number {
   return Math.max(0.8, 1 - 0.07 * decades);
 }
 
-export function impliedValueUsd(protocol: ProtocolRecord, asOf: string): number {
-  const multiple = BASE_MULTIPLE[archetypeOf(protocol.category)];
+// Reach across chains: a protocol live on several chains has more
+// surfaces on which a launch can be farmed and noticed than the same TVL
+// on one chain, so each doubling of the chain count adds two per cent,
+// capped at twelve. One chain is the neutral case, never a penalty.
+export function breadthFactor(chainCount: number): number {
+  if (chainCount <= 1) return 1;
+  return clamp(1 + 0.02 * Math.log2(chainCount), 1, 1.12);
+}
+
+export function impliedValueUsd(
+  protocol: ProtocolRecord,
+  asOf: string,
+  calibration: CalibratedMultiples,
+): number {
+  const multiple = multipleFor(protocol, calibration);
   const raw =
     protocol.tvl_usd *
     multiple *
     momentumFactor(protocol.change_7d) *
     maturityFactor(ageInDays(protocol, asOf)) *
-    scaleFactor(protocol.tvl_usd);
+    scaleFactor(protocol.tvl_usd) *
+    breadthFactor(protocol.chains.length);
   const rounded = Math.round(raw);
   return rounded < 1 ? 1 : rounded;
 }
@@ -384,9 +553,13 @@ function checkedStep(text: string): string {
   return trimmed;
 }
 
-export function farmPlanFor(protocol: ProtocolRecord, asOf: string): string[] {
+export function farmPlanFor(protocol: ProtocolRecord, asOf: string, launchOdds: number | null = null): string[] {
   const chain = protocol.chains.length > 0 ? protocol.chains[0] : 'its main chain';
   const age = ageInDays(protocol, asOf);
+  const oddsText =
+    launchOdds === null
+      ? ''
+      : ` Among dated protocols of a similar age in the snapshot, about ${Math.round(launchOdds * 100)}% already carry a token, which is the record's own measure of how overdue a launch here is.`;
   const ageText =
     age === null
       ? 'DefiLlama names no first tracking day for it'
@@ -398,8 +571,8 @@ export function farmPlanFor(protocol: ProtocolRecord, asOf: string): string[] {
   const steps = [
     `Open a fresh wallet for ${protocol.name} and fund it with ${capitalFor(protocol.tvl_usd)} on ${chain}; a dedicated wallet keeps this farm's record clean and costs only the funding transfer's gas, about $1-$10.`,
     fillTemplate(WORKING_STEP[archetypeOf(protocol.category)], protocol),
-    `Register on the protocol's own points, waitlist or early-access page if one is offered this month, and link the same wallet; sign-up takes under ten minutes and is the cheapest step in the whole plan.`,
-    `Keep a dated log of every action on ${protocol.name}: ${ageText} and ${trendText}; re-check the radar monthly and add funds only while its TVL holds above ${money(Math.round(protocol.tvl_usd * 0.8))}.`,
+    `Register on the protocol's own points, waitlist or early-access page if one is offered this month, and link the same wallet; reach it only from a link the protocol itself publishes, never from a reply or a direct message, and sign-up takes under ten minutes, the cheapest step in the whole plan.`,
+    `Keep a dated log of every action on ${protocol.name}: ${ageText} and ${trendText}; re-check the radar monthly and add funds only while its TVL holds above ${money(Math.round(protocol.tvl_usd * 0.8))}.${oddsText}`,
     `If a token, points conversion or snapshot is announced, stop adding capital, claim from the original wallet within the first week, and sell or hold by a rule you wrote down before the claim opened.`,
   ];
   return steps.map(checkedStep);
@@ -415,10 +588,12 @@ export function farmPlanFor(protocol: ProtocolRecord, asOf: string): string[] {
 
 export function buildBoard(snapshot: SnapshotData, targetRows = 200): BoardBuild {
   const watchlist = new Set(snapshot.watchlist);
+  const calibration = calibrateMultiples(snapshot);
+  const cohortRates = launchOddsByAge(snapshot);
   const candidates = snapshot.protocols.filter(isLaunchCandidate);
   const scored = candidates.map((protocol) => ({
     protocol,
-    value: impliedValueUsd(protocol, snapshot.as_of),
+    value: impliedValueUsd(protocol, snapshot.as_of, calibration),
   }));
   const byValue = (a: { protocol: ProtocolRecord; value: number }, b: { protocol: ProtocolRecord; value: number }) =>
     b.value - a.value || b.protocol.tvl_usd - a.protocol.tvl_usd || (a.protocol.slug < b.protocol.slug ? -1 : 1);
@@ -430,14 +605,19 @@ export function buildBoard(snapshot: SnapshotData, targetRows = 200): BoardBuild
     name: entry.protocol.name,
     rank: index + 1,
     implied_value_usd: entry.value,
-    farm_steps: farmPlanFor(entry.protocol, snapshot.as_of),
+    farm_steps: farmPlanFor(
+      entry.protocol,
+      snapshot.as_of,
+      launchOddsFor(entry.protocol, snapshot.as_of, cohortRates),
+    ),
     category: entry.protocol.category,
     chains: entry.protocol.chains,
     tvl_usd: entry.protocol.tvl_usd,
     change_7d: entry.protocol.change_7d,
     age_days: ageInDays(entry.protocol, snapshot.as_of),
     on_watchlist: watchlist.has(entry.protocol.slug),
-    multiple: BASE_MULTIPLE[archetypeOf(entry.protocol.category)],
+    multiple: multipleFor(entry.protocol, calibration),
+    launch_odds: launchOddsFor(entry.protocol, snapshot.as_of, cohortRates),
   }));
   return {
     rows,
@@ -488,11 +668,17 @@ export function validateBoard(board: BoardBuild, snapshot: SnapshotData): string
 export function dashboardPayload(board: BoardBuild, snapshot: SnapshotData) {
   const totalTvl = board.rows.reduce((sum, row) => sum + row.tvl_usd, 0);
   const totalImplied = board.rows.reduce((sum, row) => sum + row.implied_value_usd, 0);
+  const calibration = calibrateMultiples(snapshot);
   return {
     model: MODEL_ID,
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
+    calibration: {
+      global_median_multiple: calibration.global_median,
+      tokenized_peers: calibration.peers,
+      by_archetype: calibration.by_archetype,
+    },
     summary: {
       rows: board.rows.length,
       watchlist_covered: board.watchlist_covered,
